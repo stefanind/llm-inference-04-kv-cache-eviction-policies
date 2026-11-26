@@ -10,8 +10,8 @@ def _rank(scores, count):
 
 
 def fifo_append(k, v, positions, new_k, new_v, new_positions, capacity):
-    drop = max(0, positions.numel() + new_positions.numel() - capacity)
-    old_start = min(drop, positions.numel())
+    drop = max(0, positions.numel() + new_positions.numel() - capacity) # overflowed
+    old_start = min(drop, positions.numel()) # 
     new_start = drop - old_start
     return (
         torch.cat((k[old_start:], new_k[new_start:]), dim=0),
