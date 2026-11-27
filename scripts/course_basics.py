@@ -6,26 +6,17 @@ dict(
     prerequisites="Python arrays; no earlier notebook required", minutes="45–60",
     functions=["fifo_append"],
     lesson=r"""
-FIFO means first in, first out: admission time, rather than importance, determines the victim.
-For an append-only chronological stream, keeping capacity $B$ after appending $M$ tokens is
-equivalent to keeping the last $\min(B,T+M)$ entries. A key and its value form one indivisible
-cache entry. The absolute position must travel with them.
+**First in, first out (FIFO)** means the oldest entry in the cache is the first to go when
+space runs out. If the cache holds three entries at positions `[10, 11, 12]` and position
+`13` arrives, drop `10` and keep `[11, 12, 13]`.
 
-If $P=[p_0,\ldots,p_{T-1}]$ and new positions are $Q$, the survivor list is the suffix of
-$P\Vert Q$ starting at $\max(0,T+M-B)$. This definition handles an append larger than the
-entire cache. The cache is configured with a positive capacity $B$ before any tokens arrive.
-Its occupancy $T$ starts at zero and grows up to $B$.
+When several tokens arrive at once, put them after the entries you already have and keep
+the last entries that fit. If the new batch alone can fill the cache, every older entry
+goes. Each entry's position, key, and value travel together. Position `11` keeps that ID
+even after it moves to the first row in storage.
 
-FIFO is a useful baseline because it has no attention statistics or scoring overhead.
-It assumes recent context is more useful than distant context. A distant variable definition,
-instruction, or retrieved fact can therefore vanish just before it is needed. Removing its
-KV does not erase every indirect influence it already had on later hidden states, but direct
-attention to that entry becomes impossible.
-
-In this stream, FIFO and a last-$W$ token window choose the same survivors when $B=W$.
-They describe different things: FIFO specifies a victim order; a window specifies a retained
-region. They diverge when admission order differs from token order, or some entries are pinned.
-Notebook 02 implements the same chronological policy using reusable storage.
+FIFO gives you a simple baseline because it only needs the order entries arrived in. A
+fact mentioned early in the prompt can age out even if the model still needs it.
 """,
     example="""
 | Event | Resident absolute positions, capacity 3 |
@@ -166,25 +157,17 @@ dict(
     slug="02_sliding_window", title="Sliding window", priority="Essential", difficulty="Medium",
     prerequisites="01 FIFO; modular arithmetic", minutes="60–90", functions=["RingWindow"],
     lesson=r"""
-A last-$W$ token window keeps the most recent $W$ admitted positions. If positions are
-contiguous through $t$, its region is $[\max(0,t-W+1),t]$. This notebook uses token **count**,
-so gaps in absolute position IDs do not shrink the number of retained entries. An age-based
-rule such as $p>t-W$ would behave differently on a gapped stream.
+A **sliding window** keeps the most recent tokens, including the one that just arrived. A
+window of size 3 holds up to three entries. If the last three arrivals were at positions
+`2`, `3`, and `8`, all three fit. Gaps in the position numbers take up no slots.
 
-A ring buffer gives these survivors fixed storage. Maintain a cursor for the next write,
-a valid count, and arrays with $W$ slots. Once full, every write replaces the oldest entry.
-Physical slot order wraps; attention and tests need a logical chronological view. The cursor
-tracks insertion count, not absolute token position modulo $W$, because this exercise allows gaps.
+A **ring buffer** implements the window with a fixed set of slots. Put each new entry in
+the next slot, then advance the write pointer. After the last slot, wrap back to the first.
+Once the buffer is full, each write replaces the oldest entry. The pointer advances once
+per arrival, so it works even when position numbers skip.
 
-The training architecture matters. Window attention built into a model and post-hoc truncation
-of a model trained with full attention need not have the same quality. Multiple local-attention
-layers can propagate information farther than one layer's window; that does not make an evicted
-KV directly addressable again.
-
-For our post-append cache, the current token counts toward $W$. Some implementations describe
-the preceding $W$ tokens plus the current token instead. State this convention before coding:
-an off-by-one changes both memory and the attention mask. In a real decode step, attending
-before versus after eviction can likewise change the current output.
+Slots can end up in a different order from the tokens. Keep a count of how many slots are
+filled, and read the cache from oldest to newest when returning the window.
 """,
     example="""
 With `W=3`, physical slots after positions `0,1,2,3` contain `[3,1,2]`.
@@ -307,25 +290,18 @@ dict(
     slug="03_attention_sinks", title="Attention sinks", priority="Essential", difficulty="Medium",
     prerequisites="01 FIFO; sorting and set membership", minutes="60–75", functions=["protect_sinks"],
     lesson=r"""
-Some models assign substantial attention to a few initial tokens even when those tokens carry
-little semantic content. These positions can act as attention sinks. Removing them can change
-the distribution of attention across all remaining tokens. Preserving a small designated set
-is therefore a structural prior, distinct from deciding which facts are important.
+Some models consistently give a lot of attention to a few tokens near the beginning of a
+sequence, even when those tokens carry little meaning. These tokens are called **attention
+sinks**. Attention weights add up to one, so removing a heavily weighted token can shift
+how much attention every remaining token gets.
 
-For logits $z_i$, $a_i=\exp(z_i)/\sum_j\exp(z_j)$. Removing a sink changes the denominator
-as well as removing its value contribution. A large sink weight is not by itself proof that
-its text is the most relevant fact. Conversely, this intuition does not prove that arbitrary
-initial tokens will stabilize every model.
+This exercise gives you a list of positions to protect. First keep every protected token
+that is still in the cache. Then fill any remaining slots with the highest-scoring
+unprotected tokens. If the protected entries alone exceed the budget, the rule cannot fit
+them all. A protected token that was already removed stays missing.
 
-Here, a protected set $S$ has precedence over a general score-based fallback. The candidate
-set is only the resident cache $P$: keep $P\cap S$, then use the remaining slots for the
-highest-scoring non-sinks. The policy cannot recover a sink that was evicted earlier. Pinning
-must normally begin when the designated token first appears.
-
-Do not choose the first few **array rows** at each eviction: after previous removals, those
-rows may no longer be the original initial tokens. The exercise accepts absolute sink IDs so
-this distinction is testable. It intentionally isolates protection from recency; the next
-notebook combines sinks and a recent window.
+Use the original token positions to identify the sinks. If position `0` was removed and
+the first row now holds position `2`, that row is eligible for eviction unless `2` is protected.
 """,
     example="""
 Positions `[0, 2, 5, 9]`, scores `[0.01, 0.2, 0.9, 0.5]`, designated sinks `{0,1}`, budget 3:
@@ -418,25 +394,16 @@ dict(
     slug="04_sink_plus_window", title="Sink + window", priority="Essential", difficulty="Medium",
     prerequisites="02 sliding window; 03 attention sinks", minutes="60–75", functions=["sink_window"],
     lesson=r"""
-Combine two reasons to keep a token: a designated structural role and temporal locality.
-For resident positions $P$, designated sink IDs $S$, and a recent-token quota $W$:
-$$K=(P\cap S)\cup\operatorname{suffix}_W(P).$$
-This is a set union, so overlapping tokens consume one slot, not two. During a short prompt,
-all sinks might also be in the recent window. During a long stream, the two regions separate.
+**Sink + window** keeps two groups of cached tokens. The first group is the protected
+positions, called sinks. The second is the sliding window of newest tokens. A token stays
+if it belongs to either group.
 
-This exercise defines $W$ as the number of recent resident tokens **including** any sink in
-that suffix. It does not mean $W$ additional non-sinks. The union is used exactly as written:
-unused capacity is left empty. That makes overlap behavior unambiguous and distinguishes the
-policy from a different rule that backfills every available slot.
+A sink can also be recent. If the cache contains `[0, 1, 2]`, position `1` is protected, and
+the window keeps the newest two entries, the result is `[1, 2]`. Position `1` counts once
+toward the budget, and any spare slots stay empty.
 
-The worst-case persistent count is at most $|S|+W$, assuming all sinks are present. For a fixed
-budget $B$, choosing $W=B-|S|$ is a conservative configuration; overlap can make actual use
-smaller. Our function checks the actual resident union instead of rejecting every configuration
-with $|S|+W>B$.
-
-Sink + window can support streaming with bounded direct history, but it is not a long-term
-retrieval mechanism. A fact in the middle, outside both regions, is deliberately discarded.
-In notebook 06, an importance region will compete for some of these slots.
+Check the budget after combining the two groups and counting each position once. As the
+window moves forward, early sinks stay protected and a token outside both groups drops out.
 """,
     example="""
 For positions `[0,1,2,3,4,5]`, sinks `{0,1}`, window 3, budget 5, keep `[0,1,3,4,5]`.

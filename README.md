@@ -1,8 +1,8 @@
 # Token-level KV-cache eviction with PyTorch
 
-Fourteen self-contained Jupyter notebooks teach the concepts and then ask you to implement
-them from scratch. Start with 01 and follow the numbered order. Each notebook contains
-intuition and math, a hand-worked example, an executable visualization, a PyTorch warm-up,
+Fourteen Jupyter notebooks teach one main concept at a time and then ask you to implement
+it from scratch. Start with 01 and follow the numbered order. Each notebook contains
+a concept explanation, a hand-worked example, an executable visualization, a PyTorch warm-up,
 an interview-style coding contract, unfinished functions, tests, an integration lab, progressive hints,
 failure modes, interview questions, and primary-source reading links.
 
@@ -10,6 +10,18 @@ The core solutions are **yours to write**. No notebook imports a reference solut
 run an untouched notebook from top to bottom: teaching cells run, and unfinished exercises
 print a clear message. Once implemented, the same cells run the tests and lab against your code.
 Failed assertions are not hidden.
+
+## KV-cache basics
+
+A language model first reads the prompt (**prefill**), then generates one token at a time
+(**decode**). Each transformer layer saves vectors called **keys** and **values** for each
+token in its KV cache. Attention uses a key to work out how much weight to give its token
+and uses that token's value to contribute information to the result. Saving these vectors
+lets the next step reuse them.
+
+The cache grows as the model sees more tokens. A **budget** limits how many entries it can
+keep. **Eviction** removes an entry's key and value from the cache, so later steps can no
+longer attend directly to that entry. The original text stays in the conversation.
 
 ## Start learning
 

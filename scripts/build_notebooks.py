@@ -28,40 +28,6 @@ def code(text, tags=()):
     return nbf.v4.new_code_cell(clean(text), metadata={"tags": list(tags)})
 
 
-FOUNDATION = r"""
-## Where this fits in LLM inference
-
-A decoder first processes a prompt (**prefill**) and then generates tokens one at a time
-(**decode**). At each transformer layer it caches historical key/value vectors so the next
-query can reuse them. For one head, attention is
-$$a=\operatorname{softmax}(qK^\top/\sqrt{d}),\qquad o=aV.$$
-Evicting a token removes its historical K/V from later candidate attention. It does not remove
-the token from the transcript or recompute the remaining hidden states. The result generally
-approximates full-cache attention. This differs from quantizing vectors, merging entries,
-offloading them to another tier, or merely masking a still-allocated tensor.
-
-For batch size $N$, layers $L$, stored KV heads $H_{kv}$, retained length $T$, head dimension
-$D$, and element size $s$ bytes, a uniform cache's KV payload is approximately
-$$M_{KV}=2NLH_{kv}TDs.$$
-For example, $N=1,L=32,H_{kv}=8,T=4096,D=128,s=2$ gives **512 MiB** of KV payload.
-Scores, IDs, allocator pages, fragmentation, and transient workspace are additional. Smaller
-caches can reduce memory traffic, but selection and compaction add work; fewer tokens do not
-automatically imply lower latency or unchanged output quality.
-
-**Identity convention:** `positions` contains original absolute integer token IDs in increasing
-order. Row offsets are temporary storage addresses. Never renumber surviving tokens after
-gathering. A position mapping alone does not implement positional encoding: models using
-RoPE, relative biases, or streaming-specific position transforms need compatible attention
-and cache logic. These notebooks implement policy mechanics, not a complete model runtime.
-
-**Learning workflow:** run the teaching cells, predict the worked example, write your solution
-in the tagged exercise cell, then rerun the tests and lab. Untouched exercises report
-`Exercise not implemented yet`; failed assertions remain visible. Reference solutions live in
-`../solutions/reference.py` and are never imported by the notebooks. All policy calculations,
-inputs, and outputs use PyTorch tensors. Plots use Matplotlib. No GPU, model download, or
-network is needed after setup.
-"""
-
 SETUP = '''
 import math
 import torch
@@ -158,8 +124,7 @@ def build_lesson(index, lesson):
     sources += "they do not claim benchmark reproduction or paper-equivalent behavior.\n"
 
     cells = [
-        md(title), md(FOUNDATION), code(SETUP, ["setup"]),
-        md("## The concept\n\n" + lesson["lesson"]),
+        md(title), md("## The concept\n\n" + lesson["lesson"]), code(SETUP, ["setup"]),
         md("## Trace it by hand\n\n" + lesson["example"]),
         code(lesson["demo"], ["teaching-demo"]),
         md("## Predict before coding\n\n" + lesson["predict"] +
@@ -200,8 +165,10 @@ def build_lesson(index, lesson):
            "were gathered inconsistently (or, for allocation/training, if the objective were updated incorrectly)."),
         md(sources),
     ]
-    for i, cell in enumerate(cells):
-        cell["id"] = f"{lesson['slug']}-{i:02d}"
+    # Keep published cell IDs after removing the overview and moving the concept ahead of setup.
+    cell_numbers = [0, 3, 2, *range(4, len(cells) + 1)]
+    for number, cell in zip(cell_numbers, cells, strict=True):
+        cell["id"] = f"{lesson['slug']}-{number:02d}"
     return nbf.v4.new_notebook(cells=cells, metadata={
         "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
         "language_info": {"name": "python", "version": "3.11"},

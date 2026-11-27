@@ -5,26 +5,18 @@ dict(
     slug="10_head_specific_eviction", title="Head-specific eviction", priority="Important", difficulty="Hard",
     prerequisites="07 attention scores; multidimensional indexing", minutes="75–105", functions=["head_specific_gather"],
     lesson=r"""
-Different heads can attend to different historical positions. A shared token subset forces
-them to compromise; independent subsets let one head retain a distant identifier while
-another keeps local syntax. Here, each **KV head** gets the same count budget but may keep
-different absolute IDs.
+Different attention heads can focus on different tokens. One might often look back to a
+name at the start of the prompt, while another mostly uses nearby words.
+**Head-specific eviction** lets each stored KV head keep the entries it scores highest.
 
-Inputs use $K,V\in\mathbb{R}^{H_{kv}\times T\times D}$ and scores
-$S\in\mathbb{R}^{H_{kv}\times T}$. For each head $h$, select a chronological subset $I_h$.
-Outputs have shapes $(H_{kv},b)$ for IDs and $(H_{kv},b,D)$ for K/V, with
-$b=\min(B,T)$. There is no single global position vector after this operation.
+Every KV head gets the same number of slots in this exercise. The positions in those
+slots can differ. If head `0` keeps positions `[0, 3]` and head `1` keeps `[5, 9]`, the
+first slot refers to a different token in each head. Return a position list for each head
+along with its matching keys and values, in token order.
 
-Do not confuse query heads with stored KV heads. In grouped-query attention (GQA), multiple
-query heads share one KV head. Selecting a separate physical cache for every query head can
-duplicate KV and erase memory savings. This exercise assumes query-head scores have already
-been reduced within each sharing group to produce one row per KV head. The reduction choice
-is part of the policy, not merely a reshape.
-
-If head 0 stores position 3 in local slot 1 while head 1 stores position 9 there, a later
-attention kernel needs each head's position mapping for masks and any position-dependent
-operations. Reusing one shared ID vector silently gives incorrect semantics even when all
-tensor shapes look plausible.
+A **KV head** is the group that stores the keys and values. In grouped-query attention,
+several query heads read from one KV head. This exercise gives you one score per stored
+head and position, so the query heads that share those entries share the eviction decision.
 """,
     example="""
 For positions `[0,1,2,3]`, head scores `[9,8,0,0]` and `[0,0,8,9]`, budget 2:
@@ -124,26 +116,19 @@ dict(
     slug="11_layer_specific_eviction", title="Layer-specific eviction", priority="Important", difficulty="Hard",
     prerequisites="10 head-specific gathering; ragged arrays", minutes="75–105", functions=["layer_specific_gather"],
     lesson=r"""
-Transformer layers need not receive identical cache budgets. They represent different stages
-of computation and may exhibit different attention patterns. Layer-specific retention adds
-a budget vector $(B_0,\ldots,B_{L-1})$ and potentially different retained positions per layer.
-This notebook separates applying those budgets from deciding how to allocate them.
+Each transformer layer has its own cache, and different layers can use the same history
+in different ways. **Layer-specific eviction** lets a layer keep the positions it scores
+highest, up to the budget assigned to that layer.
 
-Input K/V have shape $(L,H_{kv},T,D)$. Each layer gets one score vector of length $T$, already
-aggregated across its heads. Within a layer, all KV heads retain the same subset. Across
-layers, counts and IDs may differ. Return a list of layer records rather than padding all
-layers to the largest budget; padding would obscure the intended memory reduction.
+This exercise gives you the budgets and one set of scores per layer. All heads within a
+layer keep the same positions. If three layers have budgets `[4, 2, 1]` and each has enough
+entries, they return lists of four, two, and one position respectively. The positions in
+those lists can differ as well.
 
-With equal $H_{kv},D$, dtype size $s$, and batch size one, payload bytes are
-$$2H_{kv}Ds\sum_{\ell=0}^{L-1}\min(B_\ell,T).$$
-The factor 2 accounts for both keys and values. If head counts, dimensions, or dtypes differ
-across layers, each layer needs its own byte cost. Counting selected positions alone would
-then be an incorrect global memory budget.
-
-A small budget in one layer can remove a useful dependency even if other layers retain that
-position. More context in lower layers is one researched allocation pattern, not a theorem
-that every model or task should follow. A policy should be evaluated over complete forward
-passes, not just score sums measured independently at each layer.
+Store each layer's result at its actual length. Padding every layer to four positions
+would still allocate space for four positions per layer. To count the bytes in one layer,
+multiply its retained positions by its head count and the bytes in one key-value pair.
+Add those byte counts across layers.
 """,
     example="""
 Three layers with budgets `[4,2,1]` and two KV heads store `2*(4+2+1)=14` KV pairs,
@@ -241,26 +226,17 @@ dict(
     slug="12_periodic_eviction", title="Periodic eviction", priority="Important", difficulty="Medium–Hard",
     prerequisites="05 scoring; 08 dynamic state transitions", minutes="60–90", functions=["periodic_step"],
     lesson=r"""
-Ranking every token at every step can cost more than the cache savings justify. A periodic
-policy performs expensive score-based selection every $N$ decode steps. Statistics may still
-be updated cheaply between selection events; the period governs the decision schedule.
-Static, periodic, and every-step dynamic selection are points on a timing axis, independent
-of the choice of score or the per-head/per-layer granularity.
+**Periodic eviction** saves ranking work by comparing scores only on scheduled steps. With
+an interval of three, the policy ranks entries on generation steps `3`, `6`, `9`, and so on.
+It adds the new entry first, then keeps the highest scorers that fit, so even the newest
+entry can be dropped on a ranking step.
 
-Skipping selection does not suspend a memory limit. This notebook keeps a strict returned
-budget $B$: at scheduled steps, choose top scores; otherwise, apply FIFO overflow eviction.
-That cheap fallback is part of the policy. A token removed by FIFO between scheduled steps
-cannot return when the next full ranking occurs.
+The cache still has to fit its budget after every step. Between rankings, this exercise
+uses FIFO if the cache overflows, removing the oldest entry to make room.
 
-Steps are one-based: a full ranking runs when `step % interval == 0`. With interval 1,
-every step ranks by score. With a very large interval, the exercise behaves like FIFO until
-the first scheduled event. The newest token is not protected on ranking steps and may itself
-lose; this differs explicitly from notebook 08's admission rule.
-
-An alternative design can allow temporary growth between events. If a full ranking returns
-$B$ entries and one arrives per step, the pre-ranking candidate peak can reach $B+N$.
-Such a design needs physical headroom; it cannot claim a hard $B$-entry memory bound. Compare
-decision frequency, cheap overflow behavior, and transient allocation separately.
+Waiting longer between rankings lowers how often you sort scores. It also makes FIFO
+responsible for more decisions. If FIFO drops a high-scoring token on step `2`, the ranking
+on step `3` only sees the entries that are still in the cache, plus the new entry.
 """,
     example="""
 Budget 2, interval 3, resident `[0,1]` with scores `[10,1]`:
@@ -364,32 +340,19 @@ dict(
     slug="13_adaptive_cache_budgets", title="Adaptive cache budgets", priority="Important", difficulty="Hard",
     prerequisites="10–11 head/layer budgets; greedy algorithms", minutes="90–120", functions=["allocate_budget"],
     lesson=r"""
-Selection asks which entries survive within a group. Allocation asks how many slots each
-head, layer, or request receives. Adaptive budgets move slots toward groups expected to use
-them more effectively, while respecting a global resource constraint and any minimums.
+**Adaptive cache budgets** decide how many slots each group gets. A group could be an
+attention head or a transformer layer. Each group has a minimum and a limit, and the
+groups share a fixed total number of slots.
 
-This interview problem makes the objective precise. Group $g$ has nonnegative, nonincreasing
-marginal gains $\Delta_{g,1},\ldots,\Delta_{g,C_g}$. Utility at budget $b$ is the prefix sum
-$U_g(b)=\sum_{j=1}^{b}\Delta_{g,j}$. Choose integer budgets to maximize
-$$\sum_g U_g(b_g)\quad\text{subject to}\quad m_g\le b_g\le C_g,\;\sum_g b_g=M.$$
-Start with mandatory minimums $m_g$. Repeatedly give the next slot to the group with the
-largest available next marginal gain. Ties favor the smaller group index.
+Each group's list tells you what it gains for each extra slot. Gains `[9, 4, 1]` mean the
+first slot adds `9` points, the second adds `4`, and the third adds `1`. Give each group
+its minimum first. For each remaining slot, compare the next gain for every group that
+has room and take the largest. If two groups tie, use the smaller group index.
 
-Why is greedy justified? Every group's marginal gains diminish, so choosing its next gain
-unlocks no larger later gain. The best available next marginal can be exchanged with a
-lower-valued optional choice in an optimum without violating the prefix constraint. Repeating
-this exchange gives an optimal allocation. If marginal gains are not nonincreasing, an
-initially unattractive slot could unlock a huge later gain, and this argument fails.
-
-To derive one such gain curve, sort a group's attention mass in descending order. Under
-the surrogate that utility is retained mass, the next slot adds the next sorted mass.
-A sharp head may earn most of its utility with few entries; a diffuse head may gain more
-from the next slot even when both heads have total attention mass one.
-
-The guarantees apply only to this separable, equal-slot-cost surrogate. Attention-derived gains
-are estimates, utilities across layers can interact, and a slot with more KV heads costs more
-bytes. Production allocation needs those limitations made explicit, rather than treating a
-greedy slot assignment as globally optimal language-model behavior.
+This is a **greedy** rule because it takes the best available gain at each step. It gives
+the highest total gain here because slots cost the same and each group's gains stay the
+same or get smaller. A later slot in a group can only match or trail that group's next
+available gain, so you can safely take the best available one now.
 """,
     example="""
 Gains `[[9,4,1], [8,7,2]]`, minimums `[1,1]`, total 4:
@@ -498,30 +461,28 @@ dict(
     prerequisites="07 scoring; 08 online causality; gradients and binary cross-entropy", minutes="120–150",
     functions=["train_ranker", "learned_select"],
     lesson=r"""
-Handwritten scores use past attention or recency as proxies for future usefulness. A learned
-policy fits a predictor from features available at decision time. Its labels or rewards can
-use future observations during offline training; its inference features cannot. That boundary
-is central to a valid experiment.
+**Learned eviction** trains a small model to score how useful a cached token might be
+later. A training example has features you could measure when choosing what to keep, such
+as past attention, how recent the token is, and the size of its key vector. It also has a
+label of `1` if the token was useful later in a recorded sequence, or `0` otherwise.
 
-This lab trains a small logistic classifier as a ranking surrogate. A token feature vector
-contains a past-attention feature, recency, and a key-magnitude proxy. The binary target
-means that the token will be useful in a later synthetic continuation. For features $x$,
-$z=x^\top w+b$, $p=\sigma(z)$, and $n$ training rows:
+During training, compare predictions with those labels and adjust the feature weights to
+reduce prediction error. During eviction, use only the features you have at that moment.
+Calculate one score per candidate and keep the highest scorers that fit in the cache.
+
+For the exercise, the score (or *logit*) is a weighted sum of the features plus a bias.
+For all $n$ training examples, write the features as rows of $X$, the labels as $y$, the
+weights as $w$, and the bias as $b$. The logits are $z=Xw+b$. Applying sigmoid gives
+probabilities $p=\sigma(z)$, so $p-y$ is the prediction error for each row.
+
+Each training step uses every row. The loss measures prediction error and uses a penalty
+of strength $\alpha$ to discourage large weights. Record this loss before each update.
+
 $$L=\frac1n\sum_i[\log(1+e^{z_i})-y_i z_i]+\frac{\alpha}{2}\|w\|_2^2.$$
-The gradients are $\nabla_w L=X^\top(p-y)/n+\alpha w$ and
-$\partial_b L=\operatorname{mean}(p-y)$. Do not regularize the bias. Use full-batch gradient
-descent, then retain the largest logits. Sigmoid is monotone, so computing it at selection
-time would not change the ranking.
 
-Split complete episodes before training. Randomly mixing tokens from the same prompt into
-training and evaluation can leak shared context. Any feature normalization must be fitted
-on training data only; our synthetic features are already generated on a common scale.
-Future-derived labels belong only in training or offline evaluation, never in `learned_select`.
-
-This supervised linear predictor is intentionally smaller than a research policy. Learned
-eviction can also use pairwise/listwise ranking, imitation, or reinforcement learning. Predicting
-binary utility ignores relative value and interactions; classification loss is only a surrogate
-for retaining useful context. Evaluate top-budget utility and whole-model quality separately.
+The weight gradient is $X^\top(p-y)/n+\alpha w$. The bias gradient is the mean of $p-y$.
+Subtract the learning rate times each gradient from the corresponding parameter. At
+eviction time, ranking by logits gives the same order as ranking by probabilities.
 """,
     example="""
 With two features, initial weights/bias zero, training rows `[[1,0],[0,1]]`, labels `[1,0]`,

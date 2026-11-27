@@ -5,28 +5,17 @@ dict(
     slug="05_heavy_hitter_eviction", title="Heavy-hitter eviction", priority="Essential", difficulty="Medium",
     prerequisites="01 FIFO; attention probabilities; array reductions", minutes="60–90", functions=["heavy_hitter_step"],
     lesson=r"""
-A heavy hitter receives attention repeatedly. Instead of looking only at the newest attention
-row, maintain a score for each resident token. In this exercise, $H$ query heads contribute:
-$$s_i^{(t)}=\lambda s_i^{(t-1)}+\frac1H\sum_{h=1}^H a_{h,i}^{(t)}.$$
-With $\lambda=1$, scores are cumulative attention received since admission. With
-$0\le\lambda<1$, older observations decay and the score becomes a recency-weighted sum,
-not a raw cumulative total. No division by token age is performed.
+A **heavy hitter** is a token that has received a lot of attention over time. Give every
+cached token a running score. At each step, average the attention it receives across heads,
+then update its score with `decay * old_score + current_attention`.
 
-Keep the $B$ highest scores, then restore chronological order for storage. Ranking order and
-storage order have different purposes. Sorting K/V by score without carrying the matching IDs
-or position metadata can silently corrupt a decoder.
+With `decay = 1`, every past step's contribution keeps its full weight. With `decay = 0.5`,
+half the old score carries forward. For example, a token with an old score of `0.8` that
+receives `0.2` this step ends up at `0.6`. With `decay = 0`, only the current step counts.
 
-Past attention is an estimate of future usefulness. The statistics are also policy-dependent:
-once a token is removed, subsequent attention rows are normalized over fewer candidates.
-A token with a large old score can survive
-long after its topic ends. New tokens have fewer opportunities to accumulate attention and
-can be evicted immediately by pure cumulative ranking. Notebook 06 reserves a recent region
-to give new entries time to establish importance.
-
-The state contains only current candidates. Once an entry is discarded, retaining its scalar
-score in a dictionary would not make its missing KV available again. H₂O is an important
-research connection, but the score update here is a deliberately explicit teaching contract;
-this pure-heavy-hitter exercise is not a full implementation of that system.
+Keep the highest-scoring entries that fit, then return them in their original token order.
+Past attention is a clue to future usefulness. A token can keep a high score after its
+topic has passed, and a new token can lose its slot before it has had time to build a score.
 """,
     example="""
 Positions `[0,1,2]` have old scores `[0.8,0.1,0.0]` and one new attention row `[0.1,0.2,0.7]`.
@@ -128,23 +117,17 @@ dict(
     slug="06_heavy_hitter_plus_recency", title="Heavy-hitter + recency", priority="Essential", difficulty="Medium",
     prerequisites="05 heavy hitters; 02 sliding window", minutes="60–90", functions=["select_hh_recent"],
     lesson=r"""
-A fixed budget can serve both established importance and exploration of new context.
-Reserve $R$ slots for the newest resident entries, then fill the remaining budget from older
-candidates using heavy-hitter scores. For $T$ candidates, let $r=\min(R,T)$ and let $N$
-be their last $r$ entries. Select the top $\min(B-r,T-r)$ scores from $P\setminus N$.
+New tokens have had little time to build a heavy-hitter score. **Heavy-hitter + recency**
+gives them a guaranteed place for a few steps while keeping older tokens that scored well.
 
-This is not simply `top_B(scores)` union a window: that union can exceed $B$. It is also not
-`top_(B-R)(all)` union a window without backfill: overlap can waste slots. Ranking only
-the nonrecent region creates disjoint reservations and fills exactly $\min(B,T)$ slots.
+Split one cache budget into two parts. If you have four slots and reserve two for recency,
+first protect the two newest entries. Then rank only the older entries and give the last
+two slots to the highest scorers. Even if the newest entry has the best score overall, it
+already has its place in the recent group. Ranking only the older group lets you fill all
+four slots whenever there are at least four entries.
 
-Recent entries are protected regardless of score. When a token ages out of that region,
-its accumulated evidence determines whether it remains among older heavy hitters. Think of
-recency as a trial period rather than a second independent cache.
-
-Increasing $R$ favors local continuity; decreasing it gives more room to distant facts.
-No single split is best for all workloads. A dialogue with rapidly changing topics and a
-document question requiring a distant identifier may prefer different allocations. Adaptive
-allocation later adds a separate decision about how many slots each group receives.
+When a token falls out of the recent group, its score decides whether it stays. A larger
+recent group keeps more of the current topic and leaves fewer slots for older context.
 """,
     example="""
 Positions `[0,1,2,3,4,5]`, scores `[9,1,8,0,0,0]`, budget 4, recent 2:
@@ -240,28 +223,21 @@ dict(
     slug="07_attention_score_eviction", title="Attention-score eviction", priority="Essential", difficulty="Medium",
     prerequisites="05 heavy hitters; softmax; vector norms", minutes="75–90", functions=["attention_score_select"],
     lesson=r"""
-Attention-score eviction is a family of policies, not one universally defined algorithm.
-Choose a statistic, its head reduction, its observation horizon, and a tie rule. This exercise
-uses current-step logits and compares two scores:
-$$a_{h,i}=\operatorname{softmax}_i(z_{h,i}),\qquad
-s_i^{\text{mass}}=\operatorname{mean}_h a_{h,i},\qquad
-s_i^{\text{value}}=\operatorname{mean}_h(a_{h,i}\|v_{h,i}\|_2).$$
-Softmax is computed separately within each head. Average probabilities, not logits:
-softmax is nonlinear, and heads can have different logit scales.
-Multiply each head's attention and value norm **before** reducing heads. The product of
-separate averages can assign a large value from one head to attention paid by another.
+**Attention-score eviction** uses the current step's attention to decide which tokens to
+keep. Each attention head supplies raw scores called *logits*. Apply softmax across the
+tokens in each head separately to turn those scores into weights that sum to one.
 
-The mass score keeps entries that currently receive probability. The value-weighted score is
-a simple proxy for contribution magnitude. It is not exact output damage: value vectors can
-cancel, the retained probabilities renormalize, and future queries change. Cumulative attention
-from notebook 05 is another member of this family with a different time horizon.
+The exercise gives you two scoring rules.
 
-For one head, let removed mass be $m<1$, full output $o=\sum_i a_i v_i$, and kept output
-$o_K=\sum_{i\in K}a_i v_i/(1-m)$. If all value norms are at most $V$, then
-$\|o-o_K\|\le2mV$: write the difference as the removed contribution minus $m o_K$ and
-apply the triangle inequality. This is a loose single-step bound, not a language-quality
-guarantee. If no token remains, renormalized attention is undefined; zero-budget selection
-is allowed here for testing but cannot provide an attention output.
+- **Mass** uses the token's average attention weight across heads.
+- **Value-weighted** multiplies the weight by the length of the token's value vector in
+  each head, then averages those products. This gives a large vector more influence on
+  the score when the same head also gives it attention.
+
+Keep the tokens with the highest scores. The two rankings can disagree. A token with
+weight `0.1` and a value vector of length `20` scores `2.0` in value-weighted mode. That
+score estimates the size of the token's contribution now. Future queries can give the
+same token very different weights.
 """,
     example="""
 One head assigns masses `[0.6,0.3,0.1]`; value norms are `[1,1,20]`.
@@ -370,26 +346,19 @@ dict(
     slug="08_dynamic_eviction", title="Dynamic eviction", priority="Essential", difficulty="Hard",
     prerequisites="05 heavy hitters; aligned KV gathering", minutes="90–120", functions=["dynamic_step"],
     lesson=r"""
-Dynamic eviction updates decisions as decoding proceeds. It specifies **when** a decision
-changes, not a unique scoring rule. Combine it with heavy hitters, recency, sinks, or learned
-scores. Here you implement one online decode transition with cumulative scores and one
-protected newest token.
+**Dynamic eviction** makes a new decision as each token is generated. The attention from
+the current step helps decide what should stay in the cache for the next step.
 
-The transition has a precise order: append the new KV with a zero prior score; receive the
-current attention row over old residents plus that new token; decay and update all scores;
-protect the newest entry; choose up to $B-1$ older entries by score; gather every state array.
-The returned state has at most $B$ entries. The current attention output is conceptually
-computed **before** this eviction; the new state is used by the next query.
+In this exercise, one step works like this.
 
-Only resident entries plus the new token can be candidates. Using a full-history attention
-matrix to select an already-evicted key would grant unavailable information and storage.
-Even if a discarded token later becomes important, this API cannot resurrect its KV.
+1. Add the new entry with a starting score of zero.
+2. For each candidate, multiply its prior score by the decay factor and add its current
+   attention averaged across heads.
+3. Save one slot for the new entry. Fill the remaining slots with the highest-scoring old entries.
+4. Copy the chosen positions, keys, values, and scores in the same order into the next cache.
 
-A token's absolute position identifies it across transitions. Its array offset changes after
-gathering. Scores, positions, keys, and values must all follow the same gather map. This is
-where isolated top-k exercises become a state-management problem suitable for an interview.
-The one-token recency reservation also prevents a newly generated token from being removed
-before it has any opportunity to influence the next step.
+The current step attends to all candidates before eviction. The next step starts with the
+entries you returned, so any token dropped this step is unavailable in future rankings.
 """,
     example="""
 State positions `[0,4]`, scores `[2.0,0.2]`; append position 5 and observe `[0.1,0.8,0.1]`.
@@ -523,27 +492,18 @@ dict(
     slug="09_static_eviction", title="Static eviction", priority="Important", difficulty="Medium–Hard",
     prerequisites="07 attention scores; causal masks; prefill vs decode", minutes="75–105", functions=["compress_prefill"],
     lesson=r"""
-Static eviction chooses a retained set at a fixed point, commonly after prompt prefill.
-It can pay a selection cost once and reuse the compressed prompt through generation.
-It specifies timing rather than an importance formula. In this exercise, the final $O$
-prompt queries form an observation window for estimating useful prompt keys.
+**Static eviction** chooses which prompt entries to keep once, after the model finishes
+reading the prompt. The model reuses that smaller set of prompt entries during generation.
 
-Given prefill attention $A\in\mathbb{R}^{H\times T\times T}$, query row $q$ may use only
-keys $i\le q$. Mask invalid future positions before scoring:
-$$s_i=\frac1{HO}\sum_h\sum_{q=T-O}^{T-1}\mathbf{1}[i\le q]A_{h,q,i}.$$
-Keep the top $B$ prompt positions. Averaging over all observation rows, rather than only
-the rows where a key is visible, is a deliberate choice: later keys have fewer opportunities
-to receive mass. Exposure-normalized scoring would be a different estimator.
+This exercise uses the last few prompt tokens as clues about which parts of the prompt matter.
+Each of those tokens has an attention row showing how much weight it gave to other tokens.
+A row can only see its own position and earlier positions. Set later columns to zero,
+then average across all selected rows and heads. Every prompt entry is eligible to stay,
+including entries from the beginning of the prompt.
 
-The assumption is that the end of the prompt reveals which parts of the prompt future
-generation will need. It can fail when generation changes topic or reveals an unanticipated
-dependency. Static selection cannot change the retained prompt set to recover a missed fact.
-New decode tokens still need an admission and retention policy; compressing the prompt once
-does not by itself bound the complete cache during an arbitrarily long output.
-
-SnapKV is a relevant research connection for observation windows and prompt compression.
-This lab uses one shared prompt subset and omits its per-head selection, neighborhood pooling,
-and other system details. It is not a paper reproduction.
+Keep the highest-scoring prompt entries. This works best when the end of the prompt points
+to context the model will need later. The chosen set stays fixed, and newly generated
+tokens need a cache rule of their own.
 """,
     example="""
 For `H=1,T=3,O=2`, valid final attention rows are `[0.2,0.8,0]` and `[0.6,0.1,0.3]`.
